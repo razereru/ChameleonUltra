@@ -63,6 +63,12 @@ void settings_init_long_press_threshold_config(void) {
     config.long_press_threshold = SETTINGS_LONG_PRESS_THRESHOLD_DEFAULT_MS;
 }
 
+// add on version8
+void settings_init_lf_t55xx_passwd_config(void) {
+    uint8_t p_passwd_u8[] = DEFAULT_LF_T55XX_PASSWD;
+    settings_set_lf_t55xx_passwd(p_passwd_u8);
+}
+
 void settings_init_config(void) {
     settings_update_version_for_config();
     config.animation_config = SettingsAnimationModeFull; // add on version1
@@ -72,6 +78,7 @@ void settings_init_config(void) {
     settings_init_ble_pairing_enable_config();
     settings_init_sleep_timeout_config();
     settings_init_long_press_threshold_config();
+    settings_init_lf_t55xx_passwd_config();
 }
 
 void settings_migrate(void) {
@@ -97,6 +104,9 @@ void settings_migrate(void) {
 
         case 6:
             settings_init_long_press_threshold_config();
+
+        case 7:
+            settings_init_lf_t55xx_passwd_config();
 
             /*
              * Add new migration steps ABOVE THIS COMMENT
@@ -296,6 +306,14 @@ uint8_t *settings_get_ble_connect_key(void) {
  */
 void settings_set_ble_connect_key(uint8_t *key) {
     memcpy(config.ble_connect_key, key, BLE_PAIRING_KEY_LEN);
+}
+
+uint8_t *settings_get_lf_t55xx_passwd(void) {
+    return config.lf_t55xx_passwd;
+}
+
+void settings_set_lf_t55xx_passwd(uint8_t *passwd) {
+    memcpy(config.lf_t55xx_passwd, passwd, LF_T55XX_PASSWD_LEN);
 }
 
 void settings_set_ble_pairing_enable(bool enable) {

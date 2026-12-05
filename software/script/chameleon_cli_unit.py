@@ -7707,6 +7707,41 @@ class HWSettingsBLEKey(DeviceRequiredUnit):
                 )
 
 
+@hw_settings.command("t55xxpasswd")
+class HWSettingsT55xxPasswd(DeviceRequiredUnit):
+    def args_parser(self) -> ArgumentParserNoExit:
+        parser = ArgumentParserNoExit()
+        parser.description = (
+            "Get or set the password the standalone LF->T55xx write button feature "
+            "uses. It authenticates with this password against a tag it previously "
+            "password-protected, and (re)sets the same password after writing, so a "
+            "tag stays re-writable by this feature across repeated uses."
+        )
+        parser.add_argument(
+            "-p",
+            "--passwd",
+            required=False,
+            help="New password, as 8 hex characters (4 bytes), e.g. 00000000",
+        )
+        return parser
+
+    def on_exec(self, args: argparse.Namespace):
+        passwd = self.cmd.get_lf_t55xx_passwd()
+        print(f" - Current T55xx password: {color_string((CG, passwd.hex().upper()))}")
+
+        if args.passwd is not None:
+            if not re.match(r"^[0-9a-fA-F]{8}$", args.passwd):
+                print(
+                    f" - {color_string((CR, 'Password must be exactly 8 hex characters (4 bytes)'))}"
+                )
+                return
+            self.cmd.set_lf_t55xx_passwd(bytes.fromhex(args.passwd))
+            print(
+                f" - Successfully set T55xx password to: {color_string((CG, args.passwd.upper()))}"
+            )
+            print(color_string((CY, "Do not forget to store your settings in flash!")))
+
+
 @hw_settings.command("blepair")
 class HWBlePair(DeviceRequiredUnit):
     def args_parser(self) -> ArgumentParserNoExit:

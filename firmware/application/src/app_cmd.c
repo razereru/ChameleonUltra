@@ -2060,6 +2060,18 @@ static data_frame_tx_t *cmd_processor_set_ble_connect_key(uint16_t cmd, uint16_t
     return data_frame_make(cmd, STATUS_SUCCESS, 0, NULL);
 }
 
+static data_frame_tx_t *cmd_processor_get_lf_t55xx_passwd(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
+    return data_frame_make(cmd, STATUS_SUCCESS, LF_T55XX_PASSWD_LEN, settings_get_lf_t55xx_passwd());
+}
+
+static data_frame_tx_t *cmd_processor_set_lf_t55xx_passwd(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
+    if (length != LF_T55XX_PASSWD_LEN) {
+        return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
+    }
+    settings_set_lf_t55xx_passwd(data);
+    return data_frame_make(cmd, STATUS_SUCCESS, 0, NULL);
+}
+
 static data_frame_tx_t *cmd_processor_delete_all_ble_bonds(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
     advertising_stop();
     delete_bonds_all();
@@ -3253,6 +3265,8 @@ static cmd_data_map_t m_data_cmd_map[] = {
     {    DATA_CMD_GET_LONG_BUTTON_PRESS_CONFIG, NULL,                        cmd_processor_get_long_button_press_config,  NULL                   },
     {    DATA_CMD_SET_LONG_BUTTON_PRESS_CONFIG, NULL,                        cmd_processor_set_long_button_press_config,  NULL                   },
     {    DATA_CMD_GET_BLE_PAIRING_KEY,          NULL,                        cmd_processor_get_ble_connect_key,           NULL                   },
+    {    DATA_CMD_GET_LF_T55XX_PASSWD,          NULL,                        cmd_processor_get_lf_t55xx_passwd,           NULL                   },
+    {    DATA_CMD_SET_LF_T55XX_PASSWD,          NULL,                        cmd_processor_set_lf_t55xx_passwd,           NULL                   },
     {    DATA_CMD_SET_BLE_PAIRING_KEY,          NULL,                        cmd_processor_set_ble_connect_key,           NULL                   },
     {    DATA_CMD_DELETE_ALL_BLE_BONDS,         NULL,                        cmd_processor_delete_all_ble_bonds,          NULL                   },
     {    DATA_CMD_GET_DEVICE_MODEL,             NULL,                        cmd_processor_get_device_model,              NULL                   },

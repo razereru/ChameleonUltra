@@ -1859,6 +1859,24 @@ class ChameleonCMD:
         return resp
 
     @expect_response(Status.SUCCESS)
+    def set_lf_t55xx_passwd(self, passwd: bytes):
+        """
+        Set the password the standalone LF->T55xx write button feature uses
+        """
+        if len(passwd) != 4:
+            raise ValueError("The T55xx password length must be 4 bytes")
+        return self.device.send_cmd_sync(Command.SET_LF_T55XX_PASSWD, passwd)
+
+    @expect_response(Status.SUCCESS)
+    def get_lf_t55xx_passwd(self):
+        """
+        Get the password the standalone LF->T55xx write button feature uses
+        """
+        resp = self.device.send_cmd_sync(Command.GET_LF_T55XX_PASSWD)
+        resp.parsed = resp.data
+        return resp
+
+    @expect_response(Status.SUCCESS)
     def delete_all_ble_bonds(self):
         """
         From peer manager delete all bonds.

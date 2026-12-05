@@ -5,7 +5,7 @@
 
 #include "utils.h"
 
-#define SETTINGS_CURRENT_VERSION 7
+#define SETTINGS_CURRENT_VERSION 8
 #define SETTINGS_SLEEP_TIMEOUT_DEFAULT_S 8   // default wake timeout in seconds (matches SLEEP_DELAY_MS_BUTTON_WAKEUP)
 #define SETTINGS_SLEEP_TIMEOUT_MIN_S      5
 #define SETTINGS_SLEEP_TIMEOUT_MAX_S      60
@@ -13,6 +13,8 @@
 #define SETTINGS_LONG_PRESS_THRESHOLD_MIN_MS     200
 #define BLE_PAIRING_KEY_LEN 6
 #define DEFAULT_BLE_PAIRING_KEY "123456"  // length must == 6
+#define LF_T55XX_PASSWD_LEN 4
+#define DEFAULT_LF_T55XX_PASSWD { 0x43, 0x68, 0x61, 0x6D } // "Cham"; not a real secret, just a consistent app-chosen default
 
 typedef enum {
     SettingsAnimationModeFull = 0U,
@@ -35,6 +37,8 @@ typedef enum {
     SettingsButtonShowBattery = 4U,
     // Toggle NFC field generator on/off (Ultra only, must be in reader mode)
     SettingsButtonNfcFieldGenerator = 5U,
+    // Write the current slot's LF (EM410x) card data onto a blank T55xx tag (Ultra only, must be in reader mode)
+    SettingsButtonWriteLfT55xx = 6U,
 } settings_button_function_t;
 
 typedef struct ALIGN_U32 {
@@ -62,6 +66,9 @@ typedef struct ALIGN_U32 {
     // 2 bytes (add on version7)
     uint16_t long_press_threshold; // long button press threshold in ms
 
+    // 4 bytes (add on version8)
+    uint8_t lf_t55xx_passwd[4]; // password the standalone LF->T55xx write feature authenticates/re-sets with
+
     /*
      * Warning !!!!!!!!!!!!!!!!!!!!!! <-------------
      * If you need to add settings,
@@ -83,6 +90,9 @@ void settings_set_long_button_press_config(char which, uint8_t value);
 bool is_settings_button_type_valid(char type);
 uint8_t *settings_get_ble_connect_key(void);
 void settings_set_ble_connect_key(uint8_t *key);
+uint8_t *settings_get_lf_t55xx_passwd(void);
+void settings_set_lf_t55xx_passwd(uint8_t *passwd);
+void settings_init_lf_t55xx_passwd_config(void);
 void settings_set_ble_pairing_enable(bool enable);
 bool settings_get_ble_pairing_enable(void);
 bool settings_get_ble_pairing_enable_first_load(void);

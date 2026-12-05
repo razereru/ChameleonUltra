@@ -64,6 +64,9 @@ class Command(enum.IntEnum):
     GET_LONG_PRESS_THRESHOLD = 1041
     SET_LONG_PRESS_THRESHOLD = 1042
 
+    GET_LF_T55XX_PASSWD = 1044
+    SET_LF_T55XX_PASSWD = 1045
+
     HF14A_SCAN = 2000
     MF1_DETECT_SUPPORT = 2001
     MF1_DETECT_PRNG = 2002
@@ -615,6 +618,7 @@ class ButtonPressFunction(enum.IntEnum):
     CLONE = 3
     BATTERY = 4
     FIELDGEN = 5
+    WRITE_T55XX = 6
 
     def __str__(self):
         if self == ButtonPressFunction.NONE:
@@ -629,6 +633,8 @@ class ButtonPressFunction(enum.IntEnum):
             return "Show Battery Level"
         elif self == ButtonPressFunction.FIELDGEN:
             return "Toggle NFC Field Generator"
+        elif self == ButtonPressFunction.WRITE_T55XX:
+            return "Write current slot's LF card to a blank T55xx tag"
         return "None"
 
 

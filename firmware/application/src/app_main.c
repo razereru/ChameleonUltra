@@ -45,10 +45,14 @@ NRF_LOG_MODULE_REGISTER();
 
 #if defined(PROJECT_CHAMELEON_ULTRA)
 #include "rc522.h"
+#include "protocols/em410x.h"
+
 #endif
 
 // Defining soft timers
 APP_TIMER_DEF(m_button_check_timer); // Timer for button debounce
+APP_TIMER_DEF(m_btn_long_press_feedback_timer); // Fires once, live, exactly at the long-press threshold
+static void timer_long_press_feedback_handle(void *arg); // defined near offline_status_blink_color, below
 #define BATTERY_STATUS_DISPLAY_DURATION_MS  5000U
 
 static uint32_t m_last_btn_press = 0;
@@ -227,6 +231,9 @@ static void timer_button_event_handle(void *arg) {
                 NRF_LOG_INFO("BUTTON_B_PRESS");
                 m_is_b_btn_press = true;
                 m_last_btn_press = app_timer_cnt_get();
+                // Live feedback the instant this hold reaches the long-press threshold,
+                // so you know you can release instead of only finding out afterward.
+                app_timer_start(m_btn_long_press_feedback_timer, APP_TIMER_TICKS(settings_get_long_press_threshold()), NULL);
             }
         }
         if (pin == BUTTON_2) {
@@ -234,11 +241,16 @@ static void timer_button_event_handle(void *arg) {
                 NRF_LOG_INFO("BUTTON_A_PRESS");
                 m_is_a_btn_press = true;
                 m_last_btn_press = app_timer_cnt_get();
+                app_timer_start(m_btn_long_press_feedback_timer, APP_TIMER_TICKS(settings_get_long_press_threshold()), NULL);
             }
         }
     }
 
     if (nrf_gpio_pin_read(pin) == 0) {
+        // Released: cancel the pending threshold-feedback blink if it hasn't fired yet
+        // (a short press). A no-op if it already fired.
+        app_timer_stop(m_btn_long_press_feedback_timer);
+
         uint32_t now = app_timer_cnt_get();
         uint32_t ticks = app_timer_cnt_diff_compute(now, m_last_btn_press);
 
@@ -279,6 +291,9 @@ static void button_init(void) {
 
     // Non-exact timer for initializing button anti-shake
     err_code = app_timer_create(&m_button_check_timer, APP_TIMER_MODE_SINGLE_SHOT, timer_button_event_handle);
+    APP_ERROR_CHECK(err_code);
+
+    err_code = app_timer_create(&m_btn_long_press_feedback_timer, APP_TIMER_MODE_SINGLE_SHOT, timer_long_press_feedback_handle);
     APP_ERROR_CHECK(err_code);
 
     // Configure SENSE mode, select false for sense configuration
@@ -778,6 +793,14 @@ static void offline_status_blink_color(uint8_t blink_color) {
     set_slot_light_color(color);
 }
 
+// Fires live, exactly when a held button crosses the long-press threshold (cancelled on an
+// earlier release, so this only runs for a press that's actually still being held). Gives an
+// immediate blue blink so you know the long-press action will fire the moment you let go,
+// instead of only finding out after release whether it registered as short or long.
+static void timer_long_press_feedback_handle(void *arg) {
+    offline_status_blink_color(RGB_BLUE);
+}
+
 static void offline_status_error(void) {
     offline_status_blink_color(RGB_RED);
 }
@@ -961,6 +984,215 @@ static void btn_fn_copy_ic_uid(void) {
     }
 }
 
+// Write the current slot's already-read LF (EM410x) card data onto a blank T55xx tag now present on the antenna.
+// Pairs with SettingsButtonCloneIcUid: read a source tag with that button first (it loads the ID into the
+// active slot's LF buffer and starts emulating it), then swap in a blank T55xx and press this button.
+static void btn_fn_write_lf_t55xx(uint8_t slot, tag_specific_type_t type) {
+    tag_data_buffer_t *buffer = get_buffer_by_tag_type(type);
+    if (buffer == NULL) {
+        // nothing has been read into this slot yet
+        offline_status_error();
+        return;
+    }
+
+    // Configurable password (default "Cham", settable via `hw settings t55xxpasswd`):
+    // this both (re)authenticates against a tag this feature already password-protected
+    // on a previous write, and (re)sets the same password afterward, so a tag stays
+    // reliably re-writable by this feature across repeated uses instead of locking
+    // itself out after the first write.
+    uint8_t *t55xx_passwd = settings_get_lf_t55xx_passwd();
+    uint8_t status;
+
+    // Most of these types are stored in `buffer->buffer` as the same flat raw byte buffer
+    // the emulator transmits, and each writer function below accepts that exact same raw
+    // buffer directly - no per-protocol decoding needed. HID Prox is the exception: its
+    // buffer holds the already-decoded Wiegand fields packed by hidprox_get_data() (see
+    // hidprox.c) rather than emulation-ready raw bits, so it's unpacked below to match
+    // what write_hidprox_to_t55xx() expects.
+    switch (type) {
+        case TAG_TYPE_EM410X:
+            status = write_em410x_to_t55xx(buffer->buffer, t55xx_passwd, t55xx_passwd, 1);
+            break;
+        case TAG_TYPE_EM410X_ELECTRA:
+            status = write_em410x_electra_to_t55xx(buffer->buffer, t55xx_passwd, t55xx_passwd, 1);
+            break;
+        case TAG_TYPE_IOPROX:
+            status = write_ioprox_to_t55xx(buffer->buffer, t55xx_passwd, t55xx_passwd, 1);
+            break;
+        case TAG_TYPE_VIKING:
+            status = write_viking_to_t55xx(buffer->buffer, t55xx_passwd, t55xx_passwd, 1);
+            break;
+        case TAG_TYPE_JABLOTRON:
+            status = write_jablotron_to_t55xx(buffer->buffer, t55xx_passwd, t55xx_passwd, 1);
+            break;
+        case TAG_TYPE_HID_PROX: {
+            // Layout packed by hidprox_get_data(): [0]=format [1-4]=facility_code
+            // [5-9]=card_number [10]=issue_level [11-12]=oem (all big-endian, matching
+            // num_to_bytes()/bytes_to_num()'s shared convention).
+            uint8_t format = buffer->buffer[0];
+            uint32_t fc = (uint32_t)bytes_to_num(buffer->buffer + 1, 4);
+            uint64_t cn = bytes_to_num(buffer->buffer + 5, 5);
+            uint32_t il = (uint32_t)bytes_to_num(buffer->buffer + 10, 1);
+            uint32_t oem = (uint32_t)bytes_to_num(buffer->buffer + 11, 2);
+            status = write_hidprox_to_t55xx(format, fc, cn, il, oem, t55xx_passwd, t55xx_passwd, 1);
+            break;
+        }
+        default:
+            NRF_LOG_ERROR("Unsupported LF tag type for T55xx write")
+            offline_status_error();
+            return;
+    }
+
+    if (status == STATUS_LF_TAG_OK) {
+        NRF_LOG_INFO("Offline lf tag written to T55xx")
+        offline_status_ok();
+    } else {
+        NRF_LOG_INFO("Failed to write T55xx tag, is a blank tag present?");
+        offline_status_error();
+    }
+}
+
+// Pairs with SettingsButtonCloneIcUid (which reads both LF and HF into the active slot in one
+// press, mirrored here): writes the slot's HF UID onto a Chinese Gen1A "magic" Mifare Classic
+// card now present on the antenna, via the Gen1A backdoor (7-bit 0x40, then byte 0x43), which
+// lets block 0 - including the normally-factory-locked UID - be written with no auth. Only
+// applies to Mifare Classic slots; other HF types are silently skipped here (handled by
+// btn_fn_write_hf_uid_to_magic_mfu below instead), same as an empty HF slot.
+static void btn_fn_write_hf_uid_to_magic_mf1(uint8_t slot, tag_specific_type_t type) {
+    if (type != TAG_TYPE_MIFARE_Mini && type != TAG_TYPE_MIFARE_1024 &&
+            type != TAG_TYPE_MIFARE_2048 && type != TAG_TYPE_MIFARE_4096) {
+        return;
+    }
+
+    tag_data_buffer_t *buffer = get_buffer_by_tag_type(type);
+    if (buffer == NULL) {
+        // nothing has been read into this slot yet
+        return;
+    }
+
+    nfc_tag_mf1_information_t *p_info = (nfc_tag_mf1_information_t *)buffer->buffer;
+    nfc_tag_14a_coll_res_entity_t *antres = &(p_info->res_coll);
+
+    // Normalize to the 4-byte UID a single-size Gen1A magic card holds - same last-4-bytes
+    // convention get_4byte_tag_uid() uses elsewhere in this codebase for 7/10-byte UIDs.
+    uint8_t uid4[4];
+    memcpy(uid4, antres->uid + (antres->size - 4), 4);
+
+    // Standard Mifare Classic block 0 layout: UID, BCC (XOR of UID bytes), SAK, ATQA, then
+    // 8 manufacturer bytes left zeroed - not needed for UID-only access-control cloning.
+    nfc_tag_mf1_factory_info_t block0 = {0};
+    memcpy(block0.uid, uid4, 4);
+    block0.bcc[0] = uid4[0] ^ uid4[1] ^ uid4[2] ^ uid4[3];
+    block0.sak[0] = antres->sak[0];
+    memcpy(block0.atqa, antres->atqa, 2);
+
+    pcd_14a_reader_antenna_on();
+    bsp_delay_ms(8);
+
+    uint8_t status = pcd_14a_reader_gen1a_unlock();
+    if (status == STATUS_HF_TAG_OK) {
+        status = pcd_14a_reader_mf1_write(0, (uint8_t *)&block0);
+    }
+
+    pcd_14a_reader_antenna_off();
+
+    if (status == STATUS_HF_TAG_OK) {
+        NRF_LOG_INFO("Offline hf uid written to Gen1A magic card")
+        offline_status_ok();
+    } else {
+        NRF_LOG_INFO("Failed to write Gen1A magic card, is a Gen1A-compatible blank card present?");
+        offline_status_error();
+    }
+}
+
+// Pairs with SettingsButtonCloneIcUid, same as btn_fn_write_hf_uid_to_magic_mf1 above, but for
+// the NTAG/Ultralight family. Targets "Gen2/DirectWrite" magic cards - the common variant sold
+// for things like Amiibo cloning - which accept plain, unauthenticated writes to pages 0-2
+// (normally factory-locked on a genuine tag) with no backdoor/unlock sequence at all. There is
+// a separate, true backdoor protocol for this chip family (closer in spirit to Gen1A), but it's
+// marked unfinished/TODO even in the Proxmark3 project's own docs, so it isn't implemented here.
+static void btn_fn_write_hf_uid_to_magic_mfu(uint8_t slot, tag_specific_type_t type) {
+    if (type != TAG_TYPE_NTAG_210 && type != TAG_TYPE_NTAG_212 && type != TAG_TYPE_NTAG_213 &&
+            type != TAG_TYPE_NTAG_215 && type != TAG_TYPE_NTAG_216 &&
+            type != TAG_TYPE_MF0ICU1 && type != TAG_TYPE_MF0ICU2 &&
+            type != TAG_TYPE_MF0UL11 && type != TAG_TYPE_MF0UL21) {
+        return;
+    }
+
+    tag_data_buffer_t *buffer = get_buffer_by_tag_type(type);
+    if (buffer == NULL) {
+        // nothing has been read into this slot yet
+        return;
+    }
+
+    nfc_tag_mf0_ntag_information_t *p_info = (nfc_tag_mf0_ntag_information_t *)buffer->buffer;
+    nfc_tag_14a_coll_res_entity_t *antres = &(p_info->res_coll);
+
+    if (antres->size != NFC_TAG_14A_UID_DOUBLE_SIZE) {
+        // The Gen2/DirectWrite page layout below is the standard 7-byte double-size UID
+        // encoding these tag types normally use; bail rather than guess at a 4-byte variant.
+        NRF_LOG_ERROR("Unsupported HF UID length for magic Ultralight/NTAG write")
+        offline_status_error();
+        return;
+    }
+
+    uint8_t *uid = antres->uid; // 7 bytes
+
+    // Standard ISO14443-3 cascade-level-2 BCC formula (the same convention real double-size-
+    // UID tags use in their own anticollision responses) - Gen2/DirectWrite magic cards store
+    // it the same way across pages 0-2, matching the reference hf_mfu_magicwrite.lua script.
+    uint8_t bcc1 = uid[0] ^ uid[1] ^ uid[2] ^ 0x88;
+    uint8_t bcc2 = uid[3] ^ uid[4] ^ uid[5] ^ uid[6];
+
+    uint8_t page0[4] = { uid[0], uid[1], uid[2], bcc1 };
+    uint8_t page1[4] = { uid[3], uid[4], uid[5], uid[6] };
+    uint8_t page2[4] = { bcc2, 0x48, 0x00, 0x00 }; // 0x48 = default internal byte, lock bits cleared
+
+    pcd_14a_reader_antenna_on();
+    bsp_delay_ms(8);
+
+    // Must be 3 consecutive plain writes, no auth - that's what distinguishes a Gen2/
+    // DirectWrite magic card from a genuine tag (which rejects writes to these pages).
+    uint8_t status = pcd_14a_reader_mf0_ult_write_page(0, page0);
+    if (status == STATUS_HF_TAG_OK) {
+        status = pcd_14a_reader_mf0_ult_write_page(1, page1);
+    }
+    if (status == STATUS_HF_TAG_OK) {
+        status = pcd_14a_reader_mf0_ult_write_page(2, page2);
+    }
+
+    pcd_14a_reader_antenna_off();
+
+    if (status == STATUS_HF_TAG_OK) {
+        NRF_LOG_INFO("Offline hf uid written to magic Ultralight/NTAG card")
+        offline_status_ok();
+    } else {
+        NRF_LOG_INFO("Failed to write magic Ultralight/NTAG card, is a Gen2/DirectWrite-compatible blank card present?");
+        offline_status_error();
+    }
+}
+
+static void btn_fn_write_lf_t55xx_entry(void) {
+    uint8_t slot_now = tag_emulation_get_slot();
+    tag_slot_specific_type_t tag_types;
+    tag_emulation_get_specific_types_by_slot(slot_now, &tag_types);
+
+    bool is_in_reader_mode = get_device_mode() == DEVICE_MODE_READER;
+    if (!is_in_reader_mode) {
+        reader_mode_enter();
+        bsp_delay_ms(8);
+        NRF_LOG_INFO("Start reader mode to write T55xx.")
+    }
+
+    btn_fn_write_lf_t55xx(slot_now, tag_types.tag_lf);
+    btn_fn_write_hf_uid_to_magic_mf1(slot_now, tag_types.tag_hf);
+    btn_fn_write_hf_uid_to_magic_mfu(slot_now, tag_types.tag_hf);
+
+    if (!is_in_reader_mode) {
+        tag_mode_enter();
+    }
+}
+
 #endif
 
 /**@brief Execute the corresponding logic based on the functional settings of the buttons.
@@ -1030,6 +1262,9 @@ static void run_button_function_by_settings(settings_button_function_t sbf) {
                 sleep_timer_start(SLEEP_DELAY_MS_BUTTON_CLICK);
                 NRF_LOG_INFO("Sleep timer restarted");
             }
+            break;
+        case SettingsButtonWriteLfT55xx:
+            btn_fn_write_lf_t55xx_entry();
             break;
 #endif
 
